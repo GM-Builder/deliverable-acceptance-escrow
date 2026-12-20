@@ -1,5 +1,5 @@
 # { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
-"""Deliverable Acceptance Escrow — a GenLayer Intelligent Contract.
+"""Deliverable Acceptance Escrow, a GenLayer Intelligent Contract.
 
 A client locks a written spec and an acceptance rubric on-chain before work
 starts. The builder submits an evidence URL. Validators fetch that evidence,
@@ -15,7 +15,9 @@ Design rules:
   criterion). Free-text reasons are stored from the leader but are not
   required to match word-for-word across validators.
 - One revision round after REVISE, one appeal by the losing party. The appeal
-  verdict is final.
+  verdict is final. If a timely submission receives REVISE after the deadline,
+  resubmission is barred, so the builder may appeal that REVISE even though
+  the revision round was never used; the job can never be stuck in REVISE.
 - This contract records the decision; it does not custody or move funds.
   Settlement (releasing escrowed payment) is left to the integrating app,
   which reads the final verdict from get_job().
@@ -182,10 +184,8 @@ class DeliverableAcceptanceEscrow(gl.Contract):
             job.revisions_used = u32(int(job.revisions_used) + 1)
         elif job.status != STATUS_OPEN:
             raise gl.vm.UserError("job is not open for submission: " + job.status)
-        if int(job.deadline) > 0:
-            now = int(datetime.now(timezone.utc).timestamp())
-            if now > int(job.deadline):
-                raise gl.vm.UserError("deadline has passed")
+        if self._deadline_passed(job):
+            raise gl.vm.UserError("deadline has passed")
         url = evidence_url.strip()
         if not (url.startswith("https://") or url.startswith("http://")):
             raise gl.vm.UserError("evidence_url must be an http(s) URL")
@@ -209,7 +209,14 @@ class DeliverableAcceptanceEscrow(gl.Contract):
         """One appeal by the losing party, with optional extra evidence.
 
         ACCEPT  -> the client may appeal.
-        REJECT / REVISE with no revision left -> the builder may appeal.
+        REJECT  -> the builder may appeal.
+        REVISE  -> the builder may appeal once the revision round is used,
+                   or once the submission deadline has passed. A timely first
+                   submission can receive REVISE after its deadline; the
+                   deadline then bars resubmission, so requiring a used
+                   revision would leave the job stuck in REVISE with no way
+                   forward. In that case the unused revision converts into
+                   the right to appeal.
         The appeal verdict is final.
         """
         job = self._get_job(job_id)
@@ -219,7 +226,8 @@ class DeliverableAcceptanceEscrow(gl.Contract):
             if gl.message.sender_address != job.client:
                 raise gl.vm.UserError("only the client can appeal an ACCEPT")
         elif job.status == STATUS_REJECTED or (
-            job.status == STATUS_REVISE and int(job.revisions_used) >= 1
+            job.status == STATUS_REVISE
+            and (int(job.revisions_used) >= 1 or self._deadline_passed(job))
         ):
             if gl.message.sender_address != job.builder:
                 raise gl.vm.UserError("only the builder can appeal this verdict")
@@ -262,6 +270,12 @@ class DeliverableAcceptanceEscrow(gl.Contract):
 
     # --------------------------------------------------------------- internal
 
+    def _deadline_passed(self, job: Job) -> bool:
+        if int(job.deadline) <= 0:
+            return False
+        now = int(datetime.now(timezone.utc).timestamp())
+        return now > int(job.deadline)
+
     def _get_job(self, job_id: u256) -> Job:
         if job_id not in self.jobs:
             raise gl.vm.UserError("unknown job_id")
@@ -300,7 +314,7 @@ class DeliverableAcceptanceEscrow(gl.Contract):
                 if page:
                     evidence += "\n--- evidence from " + url + " ---\n" + page
             evidence = evidence.strip()
-            # Hard rule: no readable evidence, no ACCEPT — and no guessing.
+            # Hard rule: no readable evidence, no ACCEPT, and no guessing.
             if len(evidence) < MIN_EVIDENCE_CHARS:
                 return _evidence_unavailable(rubric)
             numbered = "\n".join(

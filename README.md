@@ -2,7 +2,7 @@
 
 A GenLayer Intelligent Contract that decides whether a freelance / MVP
 deliverable meets the acceptance criteria both parties agreed on **before**
-the work started — and records a structured, appealable verdict on-chain:
+the work started, and records a structured, appealable verdict on-chain:
 **ACCEPT**, **REVISE**, or **REJECT**, with a pass/fail and a short reason
 for every rubric criterion.
 
@@ -17,7 +17,7 @@ parties have to trust that reviewer.
 
 GenLayer fits this exactly: validators fetch the evidence themselves, an LLM
 judges it against the locked rubric, and consensus is reached on the
-decision — not on one operator's say-so.
+decision, not on one operator's say-so.
 
 ## How it works
 
@@ -33,18 +33,23 @@ decision — not on one operator's say-so.
    (`gl.nondet.exec_prompt`, JSON mode) to judge each rubric criterion
    against the evidence only. The verdict is derived deterministically from
    the per-criterion results:
-   - all criteria pass → `ACCEPT`
-   - no criterion passes → `REJECT`
-   - otherwise → `REVISE`
+   - all criteria pass , `ACCEPT`
+   - no criterion passes , `REJECT`
+   - otherwise , `REVISE`
 4. **Consensus (Equivalence Principle)**
    Every validator independently fetches the same evidence and re-judges it.
    Validators agree only if the **verdict and the pass/fail of every
-   criterion** match the leader's. Reason wording may differ — free text
+   criterion** match the leader's. Reason wording may differ, free text
    never has to match byte-for-byte.
 5. **Revision and appeal**
    After `REVISE` the builder may resubmit **once**. The losing party may
    appeal **once** with a reason and extra evidence; the appeal verdict is
-   final (`FINAL`).
+   final (`FINAL`). One edge case is handled explicitly: a timely first
+   submission can receive `REVISE` after its deadline, when resubmission is
+   already barred. In that case the builder may appeal the `REVISE` even
+   though the revision round was never used, so a job can never be stuck in
+   `REVISE` with no way forward. Before the deadline, with the revision
+   round still available, `REVISE` is not appealable: revise first.
 
 ### Hard rule: no evidence, no ACCEPT
 
@@ -122,13 +127,16 @@ stubbed GenLayer SDK and fake evidence/LLM responses:
 python3 tests/test_contract.py
 ```
 
-Scenarios covered: all criteria met → ACCEPT; partial → REVISE with
-per-criterion results, then resubmit → ACCEPT; unreachable evidence →
-REVISE/`evidence_unavailable` (never ACCEPT); nothing passes → REJECT,
-one appeal → FINAL, second appeal refused; only the builder can submit.
+Scenarios covered: all criteria met, ACCEPT; partial, REVISE with
+per-criterion results, then resubmit, ACCEPT; unreachable evidence,
+REVISE/`evidence_unavailable` (never ACCEPT); nothing passes, REJECT,
+one appeal, FINAL, second appeal refused; only the builder can submit;
+REVISE received after the deadline with the revision unused, appeal
+allowed and final; REVISE with the revision still available, appeal
+refused until the builder revises.
 
 These tests verify contract logic only. They do not emulate GenVM
-consensus or a real LLM — that requires deploying to Studio/testnet.
+consensus or a real LLM, that requires deploying to Studio/testnet.
 
 ## Honest limitations
 
@@ -138,7 +146,7 @@ consensus or a real LLM — that requires deploying to Studio/testnet.
   of v1 keeps the judged surface small and auditable.
 - **Evidence must be publicly fetchable** as text. Login-walled or
   heavily client-rendered evidence may read as empty and return
-  `evidence_unavailable` — by design, that is a REVISE, not an ACCEPT.
+  `evidence_unavailable`, by design, that is a REVISE, not an ACCEPT.
 - **One revision, one appeal.** Deliberately bounded so a job always
   terminates. Multi-round negotiation belongs off-chain or in a v2.
 - **Deadline check uses validator wall-clock time** at submission; it is a
@@ -149,10 +157,14 @@ consensus or a real LLM — that requires deploying to Studio/testnet.
 
 ## Live deployment (StudioNet)
 
-Deployed on GenLayer StudioNet (gasless test network, no real funds):
-`0xb1ae48BdF60658D8Cbee4d5A1Cba887Cbce85C37`
+Current deployment on GenLayer StudioNet (gasless test network, no real
+funds), with the REVISE-after-deadline appeal fix:
+`0xE513cB2e4CF4f6b8D431559Cf030d1AD9c92b956`
+(deploy tx `0x75e315a37d8d024080c6db0f3177532b8b4cd5c0ffd2f0bc97a79daa3ba769b2`,
+consensus ACCEPTED).
 
-An on-chain smoke test (create job → submit evidence → evaluate) completed
+Previous deployment: `0xb1ae48BdF60658D8Cbee4d5A1Cba887Cbce85C37`. An
+on-chain smoke test there (create job, submit evidence, evaluate) completed
 end-to-end: validators fetched the evidence, judged it against the rubric,
 and stored a structured REVISE verdict (score 1/2) on-chain.
 

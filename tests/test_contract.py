@@ -135,10 +135,72 @@ def test_access_control():
     print("PASS 5: only the builder can submit a deliverable")
 
 
+def test_revise_after_deadline_can_be_appealed():
+    """Steward scenario: timely first submission, REVISE lands after the
+    deadline, resubmission is barred, revision unused. The builder must
+    still be able to appeal instead of the job being stuck in REVISE."""
+    import time
+    c = mod.DeliverableAcceptanceEscrow()
+    c.jobs = mock_genlayer.TreeMap()
+    gl.message.sender_address = CLIENT
+    job_id = c.create_job(
+        BUILDER,
+        "Build a landing page for Acme Notes",
+        RUBRIC,
+        "Public URL of the deployed page",
+        mock_genlayer.u64(int(time.time()) + 3600),
+    )
+    mock_genlayer._Web.pages = {EVIDENCE_URL: "Acme Notes headline. Sign up free. " * 3}
+    gl.nondet.prompt_handler = llm_returning([True, True, False])
+    submit(c, job_id)  # timely: before the deadline
+    # evaluation happens after the deadline has passed
+    job = c.jobs[job_id]
+    job.deadline = mock_genlayer.u64(int(time.time()) - 60)
+    c.jobs[job_id] = job
+    verdict = json.loads(c.evaluate(job_id))
+    assert verdict["verdict"] == "REVISE", verdict
+    assert c.get_job(job_id)["revisions_used"] == 0
+    # resubmission is barred by the deadline
+    gl.message.sender_address = BUILDER
+    try:
+        c.submit_deliverable(job_id, EVIDENCE_URL, "revised")
+        raise AssertionError("resubmission after deadline should be refused")
+    except Exception as e:
+        assert "deadline" in str(e)
+    # but the appeal must go through, and its verdict is final
+    mock_genlayer._Web.pages["https://example.com/extra"] = "Pricing was here. " * 3
+    gl.nondet.prompt_handler = llm_returning([True, True, True])
+    verdict = json.loads(c.appeal(job_id, "pricing section existed at submission",
+                                  "https://example.com/extra"))
+    assert verdict["verdict"] == "ACCEPT", verdict
+    assert c.get_job(job_id)["status"] == "FINAL"
+    print("PASS 6: REVISE after deadline, revision unused -> appeal allowed, FINAL")
+
+
+def test_revise_before_deadline_must_revise_first():
+    """Before the deadline with the revision round still available, REVISE
+    is not appealable yet: the builder revises first, as before."""
+    c, job_id = fresh_contract()  # deadline 0 = no deadline
+    mock_genlayer._Web.pages = {EVIDENCE_URL: "Acme Notes headline. Sign up free. " * 3}
+    gl.nondet.prompt_handler = llm_returning([True, True, False])
+    submit(c, job_id)
+    verdict = json.loads(c.evaluate(job_id))
+    assert verdict["verdict"] == "REVISE", verdict
+    gl.message.sender_address = BUILDER
+    try:
+        c.appeal(job_id, "skip the revision", "")
+        raise AssertionError("appeal before revision should be refused")
+    except Exception as e:
+        assert "not in an appealable state" in str(e)
+    print("PASS 7: REVISE with revision available -> appeal refused, revise first")
+
+
 if __name__ == "__main__":
     test_all_criteria_pass_accepts()
     test_partial_revise_then_resubmit()
     test_unreachable_evidence_never_accepts()
     test_none_pass_rejects_and_appeal_is_final()
     test_access_control()
-    print("\nAll 5 local tests passed.")
+    test_revise_after_deadline_can_be_appealed()
+    test_revise_before_deadline_must_revise_first()
+    print("\nAll 7 local tests passed.")
